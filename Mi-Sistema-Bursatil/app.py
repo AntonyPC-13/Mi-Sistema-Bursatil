@@ -5,7 +5,15 @@
 # ============================================================================
 
 import streamlit as st
-import yfinance as yf
+
+# Fallback para Streamlit Cloud con Python 3.13 (yfinance sin wheels)
+try:
+    import yfinance as yf
+except ModuleNotFoundError:
+    import subprocess
+    import sys
+    subprocess.check_call([sys.executable, "-m", "pip", "install", "yfinance>=0.2.36", "-q"])
+    import yfinance as yf
 import pandas as pd
 import numpy as np
 import sqlite3
