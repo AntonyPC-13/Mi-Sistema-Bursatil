@@ -21,8 +21,18 @@ import os
 import joblib
 import gc
 import datetime
+import time
+import requests
 import warnings
 warnings.filterwarnings('ignore')
+
+# Sesión con User-Agent tipo navegador (Yahoo bloquea requests desde datacenters/cloud)
+_YF_SESSION = requests.Session()
+_YF_SESSION.headers.update({
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "en-US,en;q=0.9",
+})
 
 # ============================================================================
 # CONFIGURACIÓN DE PÁGINA
@@ -106,18 +116,45 @@ st.markdown("""
 # ============================================================================
 @st.cache_data(ttl=300)
 def descargar_datos(ticker_symbol, periodo="1y"):
-    """Descarga datos de Yahoo Finance con caché de 5 minutos."""
-    try:
-        datos = yf.download(ticker_symbol, period=periodo, progress=False)
-        if datos.empty:
-            return None
-        # Aplanar columnas si es MultiIndex
-        if isinstance(datos.columns, pd.MultiIndex):
-            datos.columns = datos.columns.get_level_values(0)
-        datos.index = pd.to_datetime(datos.index)
-        return datos
-    except Exception:
-        return None
+    """
+    Descarga datos de Yahoo Finance con caché de 5 minutos.
+    Usa sesión con User-Agent y Ticker().history() para evitar bloqueos en Cloud.
+    """
+    max_intentos = 3
+    for intento in range(max_intentos):
+        try:
+            # Ticker().history() con sesión suele funcionar mejor en Cloud que download()
+            try:
+                ticker = yf.Ticker(ticker_symbol, session=_YF_SESSION)
+            except TypeError:
+                ticker = yf.Ticker(ticker_symbol)
+            datos = ticker.history(period=periodo, auto_adjust=True)
+            if datos.empty or len(datos) < 5:
+                # Fallback: intentar download() con sesión (si la versión lo soporta)
+                if intento < max_intentos - 1:
+                    time.sleep(2)
+                    continue
+                try:
+                    datos = yf.download(ticker_symbol, period=periodo, progress=False, session=_YF_SESSION)
+                except TypeError:
+                    datos = yf.download(ticker_symbol, period=periodo, progress=False)
+            if datos.empty or len(datos) < 5:
+                return None
+            # Aplanar columnas si es MultiIndex
+            if isinstance(datos.columns, pd.MultiIndex):
+                datos.columns = datos.columns.get_level_values(0)
+            # Asegurar columnas OHLCV estándar
+            for col in ["Open", "High", "Low", "Close", "Volume"]:
+                if col not in datos.columns:
+                    return None
+            datos.index = pd.to_datetime(datos.index)
+            return datos
+        except Exception:
+            if intento < max_intentos - 1:
+                time.sleep(2)
+            else:
+                return None
+    return None
 
 @st.cache_resource
 def cargar_modelo_pkl(ruta):
@@ -1721,8 +1758,8 @@ if datos_raw is not None and datos_con_indicadores is not None and not datos_raw
                     for idx, row in activos_port.iterrows():
                         try:
                             tk = row['ticker']
-                            datos_tk = yf.download(tk, period="1d", progress=False)
-                            if not datos_tk.empty:
+                            datos_tk = descargar_datos(tk, periodo="5d")
+                            if datos_tk is not None and not datos_tk.empty:
                                 if isinstance(datos_tk.columns, pd.MultiIndex):
                                     precio = float(datos_tk['Close'].iloc[-1].values[0])
                                 else:
@@ -2083,7 +2120,11 @@ if datos_raw is not None and datos_con_indicadores is not None and not datos_raw
                     st.warning("Escriba una consulta SQL.")
 
 else:
-    st.error("No se pudieron cargar los datos del mercado. Verifique su conexión a Internet o el ticker seleccionado.")
+    st.error("No se pudieron cargar los datos del mercado.")
+    st.warning(
+        "Yahoo Finance puede bloquear temporalmente las peticiones desde entornos cloud. "
+        "Intente **recargar la página** en unos minutos."
+    )
     st.info("Tickers disponibles: FSM, VOLCABC1.LM, BVN, ABX, BHP, SCCO")
 
 # ============================================================================
